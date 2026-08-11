@@ -10,3 +10,14 @@ body {
   background-color: #FBFBFA;
   color: #2D2D2D;
 }
+
+button,
+[role="button"],
+a,
+select,
+input[type="submit"],
+input[type="button"],
+input[type="checkbox"],
+input[type="radio"] {
+  cursor: pointer;
+}

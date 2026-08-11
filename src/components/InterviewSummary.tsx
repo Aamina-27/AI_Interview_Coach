@@ -16,7 +16,10 @@ import {
   AlertTriangle,
   Clock,
   Sparkles,
+  Download,
+  FileText,
 } from 'lucide-react';
+import { generateInterviewPdfReport } from '../services/pdf_generator';
 
 export const InterviewSummary: React.FC = () => {
   const { session, setCurrentView } = useInterview();
@@ -196,6 +199,14 @@ export const InterviewSummary: React.FC = () => {
 
         {/* Action Buttons */}
         <div className="pt-4 flex flex-col sm:flex-row items-center justify-center gap-4">
+          <button
+            onClick={() => session && generateInterviewPdfReport(session)}
+            className="w-full sm:w-auto px-6 py-4 rounded-xl font-bold text-[#1A1A1A] bg-[#E5EAE6] hover:bg-[#D5E0D8] border border-[#C2D1C6] flex items-center justify-center gap-2 transition-all shadow-sm"
+          >
+            <Download className="w-5 h-5 text-[#4A5D4E]" />
+            Export PDF Report
+          </button>
+
           <button
             onClick={() => setCurrentView('setup')}
             className="w-full sm:w-auto px-8 py-4 rounded-xl font-bold text-white bg-[#4A5D4E] hover:bg-[#3C4C3F] shadow-lg shadow-[#4A5D4E]/20 flex items-center justify-center gap-2 transition-all hover:scale-105"

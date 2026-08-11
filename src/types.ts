@@ -2,14 +2,33 @@
  * AI Interview Coach - Global Type Definitions
  */
 
-export type InterviewRole =
-  | 'Java Backend Developer'
-  | 'Python Developer'
-  | 'Full Stack Developer'
-  | 'Data Analyst'
-  | 'Data Scientist'
-  | 'Machine Learning Engineer'
-  | 'Software Engineer';
+export type InterviewRole = string;
+
+export type InterviewMode = 'standard' | 'targeted' | 'weak_areas';
+
+export type AppView =
+  | 'landing'
+  | 'setup'
+  | 'room'
+  | 'feedback'
+  | 'summary'
+  | 'history'
+  | 'progress'
+  | 'settings'
+  | 'login'
+  | 'register'
+  | 'forgot-password'
+  | 'profile'
+  | 'detail';
+
+export interface UserProfile {
+  id: string;
+  user_id: string;
+  full_name: string;
+  email: string;
+  preferred_role?: string;
+  created_at: string;
+}
 
 export type ExperienceLevel = 'Beginner' | 'Intermediate' | 'Advanced';
 
@@ -19,6 +38,65 @@ export type AvatarState = 'IDLE' | 'LISTENING' | 'SPEAKING' | 'THINKING';
 
 export type NextAction = 'follow_up' | 'next_question' | 'end_interview';
 
+export interface CandidateProject {
+  name: string;
+  technologies: string[];
+  description: string;
+}
+
+export interface ExtractedJd {
+  role?: string;
+  requiredSkills?: string[];
+  preferredSkills?: string[];
+  languages?: string[];
+  frameworks?: string[];
+  databases?: string[];
+  cloudPlatforms?: string[];
+  responsibilities?: string[];
+  importantKeywords?: string[];
+}
+
+export interface ExtractedResume {
+  candidateName?: string;
+  skills?: string[];
+  languages?: string[];
+  frameworks?: string[];
+  databases?: string[];
+  tools?: string[];
+  projects?: CandidateProject[] | string[];
+  experience?: string[] | string;
+  certifications?: string[];
+  achievements?: string[];
+}
+
+export interface TargetingProfile {
+  targetRole: string;
+  jdRequirements: string[];
+  candidateSkills: string[];
+  candidateProjects: CandidateProject[];
+  candidateExperience: string[];
+  overlap: string[];
+  jobGaps: string[];
+  resumeSpecificTopics: string[];
+}
+
+export type QuestionSourceType =
+  | 'resume_project'
+  | 'resume_experience'
+  | 'resume_skill'
+  | 'jd_requirement'
+  | 'resume_jd_overlap'
+  | 'skill_gap'
+  | 'adaptive_follow_up'
+  | 'standard';
+
+export interface QuestionMetadata {
+  source: QuestionSourceType;
+  sourceReference?: string;
+  topic?: string;
+  jdRequirement?: string;
+}
+
 export interface InterviewConfig {
   role: InterviewRole;
   experienceLevel: ExperienceLevel;
@@ -26,6 +104,13 @@ export interface InterviewConfig {
   totalQuestions: number;
   focusAreas: string[];
   micDelaySeconds: number; // default 10s
+  mode?: InterviewMode;
+  jobDescription?: string;
+  extractedJd?: ExtractedJd;
+  resumeText?: string;
+  extractedResume?: ExtractedResume;
+  targetingProfile?: TargetingProfile;
+  weakTopicsToPractice?: string[];
 }
 
 export interface EvaluationResult {
@@ -53,10 +138,12 @@ export interface QuestionRecord {
   timestamp: string;
   ttsAudioBase64?: string; // Optional pre-rendered TTS audio
   feedbackTtsAudioBase64?: string;
+  metadata?: QuestionMetadata;
 }
 
 export interface InterviewSession {
   id: string;
+  userId?: string;
   config: InterviewConfig;
   startTime: string;
   endTime?: string;

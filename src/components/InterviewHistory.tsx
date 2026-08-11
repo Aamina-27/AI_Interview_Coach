@@ -1,5 +1,5 @@
 /**
- * AI Interview Coach - Interview History & Past Sessions Dashboard
+ * AI Interview Coach - Interview History Dashboard
  */
 import React, { useState } from 'react';
 import { useInterview } from '../context/InterviewContext';
@@ -7,20 +7,14 @@ import { InterviewSession } from '../types';
 import {
   History,
   Calendar,
-  Award,
-  Clock,
   Layers,
   Search,
-  X,
   ChevronRight,
-  FileText,
   Sparkles,
-  ArrowLeft,
 } from 'lucide-react';
 
 export const InterviewHistory: React.FC = () => {
-  const { history, setCurrentView } = useInterview();
-  const [selectedSession, setSelectedSession] = useState<InterviewSession | null>(null);
+  const { history, setCurrentView, setSelectedHistorySession } = useInterview();
   const [searchQuery, setSearchQuery] = useState('');
 
   const filteredHistory = history.filter((session) => {
@@ -43,6 +37,11 @@ export const InterviewHistory: React.FC = () => {
     }
   };
 
+  const handleSelectSession = (sess: InterviewSession) => {
+    setSelectedHistorySession(sess);
+    setCurrentView('detail');
+  };
+
   return (
     <div className="bg-[#FBFBFA] text-[#2D2D2D] min-h-screen py-10 px-4 sm:px-6 lg:px-8">
       <div className="max-w-6xl mx-auto space-y-8">
@@ -54,7 +53,7 @@ export const InterviewHistory: React.FC = () => {
               Session Records
             </div>
             <h1 className="text-3xl font-extrabold text-[#1A1A1A] tracking-tight">Interview History</h1>
-            <p className="text-[#71716A] text-sm mt-1">Review past session performance, transcripts, and scores.</p>
+            <p className="text-[#71716A] text-sm mt-1">Review past session performance, spoken transcripts, and evaluation reports.</p>
           </div>
 
           <button
@@ -73,11 +72,11 @@ export const InterviewHistory: React.FC = () => {
             placeholder="Search by role or type (e.g., Java, Technical)..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-white border border-[#E5E5E0] rounded-xl pl-10 pr-4 py-2.5 text-sm text-[#1A1A1A] placeholder-[#8A8A80] focus:outline-none focus:border-[#4A5D4E] shadow-sm"
+            className="w-full bg-white border border-[#E5E5E0] rounded-xl pl-10 pr-4 py-2.5 text-xs text-[#1A1A1A] placeholder-[#8A8A80] focus:outline-none focus:border-[#4A5D4E] shadow-sm"
           />
         </div>
 
-        {/* History Cards / Table */}
+        {/* History List */}
         {filteredHistory.length === 0 ? (
           <div className="bg-white border border-[#E5E5E0] rounded-2xl p-12 text-center space-y-3 shadow-sm">
             <History className="w-10 h-10 text-[#8A8A80] mx-auto" />
@@ -101,7 +100,7 @@ export const InterviewHistory: React.FC = () => {
               return (
                 <div
                   key={sess.id}
-                  onClick={() => setSelectedSession(sess)}
+                  onClick={() => handleSelectSession(sess)}
                   className="bg-white hover:bg-[#F8F9F8] border border-[#E5E5E0] hover:border-[#4A5D4E]/40 p-5 rounded-2xl transition-all cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-4 group shadow-sm"
                 >
                   <div className="space-y-1.5">
@@ -123,10 +122,8 @@ export const InterviewHistory: React.FC = () => {
                         <Layers className="w-3.5 h-3.5 text-[#8A8A80]" />
                         {sess.config.interviewType}
                       </span>
-                      <span className="flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5 text-[#8A8A80]" />
-                        {sess.summary?.totalDurationMinutes || 10} min
-                      </span>
+                      <span>•</span>
+                      <span>{qCount} Questions Evaluated</span>
                     </div>
                   </div>
 
@@ -152,101 +149,6 @@ export const InterviewHistory: React.FC = () => {
                 </div>
               );
             })}
-          </div>
-        )}
-
-        {/* Detailed Session Modal */}
-        {selectedSession && (
-          <div className="fixed inset-0 z-50 bg-[#1A1A1A]/50 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-white border border-[#E5E5E0] rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-hidden flex flex-col shadow-2xl">
-              {/* Modal Header */}
-              <div className="p-6 border-b border-[#E5E5E0] flex items-center justify-between">
-                <div>
-                  <span className="text-xs font-mono font-bold text-[#4A5D4E] uppercase">
-                    Session Report Detail
-                  </span>
-                  <h2 className="text-xl font-bold text-[#1A1A1A]">{selectedSession.config.role}</h2>
-                  <p className="text-xs text-[#71716A]">{formatDate(selectedSession.startTime)}</p>
-                </div>
-
-                <button
-                  onClick={() => setSelectedSession(null)}
-                  className="w-8 h-8 rounded-full bg-[#F8F9F8] hover:bg-[#E5EAE6] flex items-center justify-center text-[#2D2D2D] transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* Modal Body */}
-              <div className="p-6 overflow-y-auto space-y-6 flex-1 text-xs bg-[#FBFBFA]">
-                {/* Score Summary */}
-                <div className="bg-white p-4 rounded-xl border border-[#E5E5E0] flex items-center justify-around text-center shadow-sm">
-                  <div>
-                    <span className="text-[#71716A] block font-medium">Overall Score</span>
-                    <span className="text-2xl font-bold text-[#4A5D4E] font-mono">
-                      {selectedSession.totalScore || selectedSession.summary?.overallScore || 0}/100
-                    </span>
-                  </div>
-                  <div className="h-8 w-px bg-[#E5E5E0]" />
-                  <div>
-                    <span className="text-[#71716A] block font-medium">Questions Answered</span>
-                    <span className="text-lg font-bold text-[#1A1A1A] font-mono">
-                      {selectedSession.questions.length}
-                    </span>
-                  </div>
-                  <div className="h-8 w-px bg-[#E5E5E0]" />
-                  <div>
-                    <span className="text-[#71716A] block font-medium">Interview Type</span>
-                    <span className="text-sm font-semibold text-[#4A5D4E]">
-                      {selectedSession.config.interviewType}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Question Transcripts List */}
-                <div className="space-y-4">
-                  <h3 className="font-bold text-[#1A1A1A] text-xs uppercase tracking-wider">
-                    Questions & Answers Transcript
-                  </h3>
-
-                  {selectedSession.questions.map((q, idx) => (
-                    <div key={q.id || idx} className="bg-white p-4 rounded-xl border border-[#E5E5E0] space-y-2 shadow-sm">
-                      <div className="flex justify-between font-semibold text-[#1A1A1A]">
-                        <span>
-                          {q.isFollowUp ? 'Follow-Up Question' : `Question #${q.questionNumber}`}
-                        </span>
-                        {q.evaluation && (
-                          <span className="text-[#4A5D4E] font-mono">{q.evaluation.overall}/10</span>
-                        )}
-                      </div>
-                      <p className="text-[#1A1A1A] font-serif font-normal">"{q.questionText}"</p>
-                      <div className="bg-[#F8F9F8] p-3 rounded-lg border border-[#E5E5E0] text-[#2D2D2D] italic">
-                        <span className="text-[#71716A] not-italic font-semibold text-[10px] block mb-0.5 uppercase">
-                          Candidate Answer:
-                        </span>
-                        "{q.answerTranscript || 'No answer transcript'}"
-                      </div>
-                      {q.evaluation?.feedback && (
-                        <p className="text-[#2D2D2D] text-[11px] bg-[#F0F2EF] p-2.5 rounded-lg border border-[#DDE2DB]">
-                          <span className="font-bold text-[#4A5D4E]">Feedback: </span>
-                          {q.evaluation.feedback}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Modal Footer */}
-              <div className="p-4 border-t border-[#E5E5E0] bg-[#F8F9F8] flex justify-end">
-                <button
-                  onClick={() => setSelectedSession(null)}
-                  className="px-5 py-2 bg-white hover:bg-[#F0F2EF] text-[#2D2D2D] border border-[#E5E5E0] text-xs font-semibold rounded-xl transition-colors shadow-sm"
-                >
-                  Close Report
-                </button>
-              </div>
-            </div>
           </div>
         )}
       </div>

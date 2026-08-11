@@ -1,0 +1,24 @@
+/**
+ * AI Interview Coach - Supabase Client Initialization
+ */
+import { createClient } from '@supabase/supabase-js';
+
+const env = (import.meta as unknown as { env: Record<string, string> }).env || {};
+
+const supabaseUrl = env.VITE_SUPABASE_URL || 'https://placeholder-project.supabase.co';
+const supabaseAnonKey = env.VITE_SUPABASE_ANON_KEY || 'placeholder-anon-key';
+
+export const isSupabaseConfigured = Boolean(
+  env.VITE_SUPABASE_URL &&
+  env.VITE_SUPABASE_ANON_KEY &&
+  env.VITE_SUPABASE_URL !== 'https://your-supabase-project.supabase.co' &&
+  env.VITE_SUPABASE_URL !== 'https://placeholder-project.supabase.co'
+);
+
+export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: {
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: true,
+  },
+});

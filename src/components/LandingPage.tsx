@@ -3,6 +3,7 @@
  */
 import React from 'react';
 import { useInterview } from '../context/InterviewContext';
+import { useAuth } from '../context/AuthContext';
 import {
   Mic,
   Zap,
@@ -21,6 +22,15 @@ import { AudioWaveform } from './AudioWaveform';
 
 export const LandingPage: React.FC = () => {
   const { setCurrentView } = useInterview();
+  const { isAuthenticated } = useAuth();
+
+  const handleStartInterview = () => {
+    if (isAuthenticated) {
+      setCurrentView('setup');
+    } else {
+      setCurrentView('login');
+    }
+  };
 
   const features = [
     {
@@ -112,7 +122,7 @@ export const LandingPage: React.FC = () => {
               {/* CTAs */}
               <div className="pt-2 flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-4">
                 <button
-                  onClick={() => setCurrentView('setup')}
+                  onClick={handleStartInterview}
                   className="w-full sm:w-auto px-8 py-4 rounded-xl font-semibold text-white bg-[#4A5D4E] hover:bg-[#3C4C3F] shadow-lg shadow-[#4A5D4E]/20 flex items-center justify-center gap-3 transition-all hover:scale-[1.02]"
                 >
                   <Mic className="w-5 h-5" />
@@ -199,7 +209,7 @@ export const LandingPage: React.FC = () => {
       </section>
 
       {/* Feature Cards Grid */}
-      <section className="py-20 bg-white border-b border-[#E5E5E0]">
+      <section id="features" className="py-20 bg-white border-b border-[#E5E5E0]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="text-center max-w-3xl mx-auto space-y-4 mb-16">
             <h2 className="text-xs font-bold uppercase tracking-wider text-[#4A5D4E]">
@@ -271,7 +281,7 @@ export const LandingPage: React.FC = () => {
             Start a practice session now and get immediate, objective feedback on your technical depth, clarity, and relevance.
           </p>
           <button
-            onClick={() => setCurrentView('setup')}
+            onClick={handleStartInterview}
             className="px-8 py-4 rounded-xl font-bold text-white bg-[#4A5D4E] hover:bg-[#3C4C3F] shadow-lg shadow-[#4A5D4E]/20 inline-flex items-center gap-3 transition-all hover:scale-105"
           >
             <Mic className="w-5 h-5" />

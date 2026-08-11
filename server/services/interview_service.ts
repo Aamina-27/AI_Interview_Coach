@@ -10,28 +10,87 @@ import { evaluationService } from './evaluation_service';
 import { InterviewConfig, InterviewSession, QuestionRecord } from '../../src/types';
 
 export class InterviewService {
+  private prefetchedQuestions = new Map<string, QuestionRecord>();
+  private prefetchPromises = new Map<string, Promise<QuestionRecord | null>>();
+
   /**
-   * Starts a new interview session and generates Question #1 with TTS audio.
+   * Helper to trigger asynchronous prefetching of the next question in the background.
+   */
+  private triggerQuestionPrefetch(session: InterviewSession, voiceName: string) {
+    const sessionId = session.id;
+    if (this.prefetchedQuestions.has(sessionId) || this.prefetchPromises.has(sessionId)) {
+      return;
+    }
+
+    const nextNum = session.questions.filter((q) => !q.isFollowUp).length + 1;
+    if (nextNum > session.config.totalQuestions) return;
+
+    const promise = (async () => {
+      try {
+        const t0 = performance.now();
+        const { questionText, metadata } = await llmService.generateQuestion(
+          session.config,
+          nextNum,
+          session.questions
+        );
+
+        const questionNumber = session.questions.length + 1;
+        const prefetched: QuestionRecord = {
+          id: `q_${questionNumber}_${Date.now()}`,
+          interviewId: session.id,
+          questionNumber,
+          questionText,
+          metadata,
+          isFollowUp: false,
+          timestamp: new Date().toISOString(),
+        };
+
+        // Synthesize TTS non-blocking in background
+        ttsService.synthesizeSpeech(questionText, voiceName).then((ttsResult) => {
+          if (ttsResult.audioBase64) {
+            prefetched.ttsAudioBase64 = ttsResult.audioBase64;
+          }
+        }).catch(() => {});
+
+        this.prefetchedQuestions.set(sessionId, prefetched);
+        console.log(`[PERF Server] Prefetched Q#${nextNum} for session ${sessionId} in ${(performance.now() - t0).toFixed(1)}ms`);
+        return prefetched;
+      } catch (err) {
+        console.warn('[PERF Server] Failed background question prefetch:', err);
+        return null;
+      } finally {
+        this.prefetchPromises.delete(sessionId);
+      }
+    })();
+
+    this.prefetchPromises.set(sessionId, promise);
+  }
+
+  private cleanupPrefetch(sessionId: string) {
+    this.prefetchedQuestions.delete(sessionId);
+    this.prefetchPromises.delete(sessionId);
+  }
+
+  /**
+   * Starts a new interview session and returns Question #1 immediately.
    */
   async startInterview(config: InterviewConfig, voiceName = 'Kore'): Promise<{
     session: InterviewSession;
     firstQuestion: QuestionRecord;
   }> {
+    const t0 = performance.now();
     const sessionId = `int_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-    // Generate Question #1
-    const questionText = await llmService.generateQuestion(config, 1, []);
-
-    // Generate TTS audio for initial question
-    const ttsResult = await ttsService.synthesizeSpeech(questionText, voiceName);
+    // Generate Question #1 with optimized LLM call
+    const { questionText, metadata } = await llmService.generateQuestion(config, 1, []);
 
     const firstQuestion: QuestionRecord = {
       id: `q_1_${Date.now()}`,
       interviewId: sessionId,
       questionNumber: 1,
       questionText,
+      metadata,
       timestamp: new Date().toISOString(),
-      ttsAudioBase64: ttsResult.audioBase64 || undefined,
     };
 
     const newSession: InterviewSession = {
@@ -45,6 +104,20 @@ export class InterviewService {
 
     dbService.saveInterview(newSession);
 
+    // Non-blocking TTS synthesis in background
+    ttsService.synthesizeSpeech(questionText, voiceName).then((ttsResult) => {
+      if (ttsResult.audioBase64) {
+        firstQuestion.ttsAudioBase64 = ttsResult.audioBase64;
+        dbService.saveInterview(newSession);
+      }
+    }).catch((err) => console.warn('[PERF Server] Background initial TTS error:', err));
+
+    // Non-blocking background prefetch for Question #2
+    if (config.totalQuestions > 1) {
+      this.triggerQuestionPrefetch(newSession, voiceName);
+    }
+
+    console.log(`[PERF Server] startInterview completed in ${(performance.now() - t0).toFixed(1)}ms`);
     return { session: newSession, firstQuestion };
   }
 
@@ -52,12 +125,15 @@ export class InterviewService {
    * Transcribes candidate audio into text via STT service.
    */
   async transcribeCandidateAudio(audioBase64: string, mimeType?: string): Promise<string> {
-    return await sttService.transcribeAudio(audioBase64, mimeType);
+    const t0 = performance.now();
+    const res = await sttService.transcribeAudio(audioBase64, mimeType);
+    console.log(`[PERF Server] STT Transcription completed in ${(performance.now() - t0).toFixed(1)}ms`);
+    return res;
   }
 
   /**
    * Evaluates the candidate's spoken answer to the current question,
-   * generates structured feedback, TTS feedback audio, and determines the next step.
+   * generates structured feedback, TTS feedback audio non-blocking, and triggers next prefetch.
    */
   async evaluateCurrentQuestion(
     interviewId: string,
@@ -68,6 +144,7 @@ export class InterviewService {
     session: InterviewSession;
     updatedQuestion: QuestionRecord;
   }> {
+    const t0 = performance.now();
     const session = dbService.getInterview(interviewId);
     if (!session) {
       throw new Error(`Interview session ${interviewId} not found`);
@@ -89,15 +166,11 @@ export class InterviewService {
       isLastQuestion
     );
 
-    // Generate TTS audio for feedback
-    const feedbackTts = await ttsService.synthesizeSpeech(evaluation.feedback, voiceName);
-
     // Update question record
     const updatedQuestion: QuestionRecord = {
       ...currentQuestion,
       answerTranscript,
       evaluation,
-      feedbackTtsAudioBase64: feedbackTts.audioBase64 || undefined,
     };
 
     session.questions[questionIndex] = updatedQuestion;
@@ -105,11 +178,25 @@ export class InterviewService {
 
     dbService.saveInterview(session);
 
+    // Background non-blocking TTS for feedback audio
+    ttsService.synthesizeSpeech(evaluation.feedback, voiceName).then((feedbackTts) => {
+      if (feedbackTts.audioBase64) {
+        updatedQuestion.feedbackTtsAudioBase64 = feedbackTts.audioBase64;
+        dbService.saveInterview(session);
+      }
+    }).catch((err) => console.warn('[PERF Server] Background feedback TTS error:', err));
+
+    // Background prefetch for next question if continuing
+    if (evaluation.next_action !== 'follow_up' && !isLastQuestion) {
+      this.triggerQuestionPrefetch(session, voiceName);
+    }
+
+    console.log(`[PERF Server] evaluateCurrentQuestion completed in ${(performance.now() - t0).toFixed(1)}ms`);
     return { session, updatedQuestion };
   }
 
   /**
-   * Generates the next question or follow-up question depending on evaluation decision.
+   * Generates or retrieves the next question (using prefetched cache when available).
    */
   async getNextQuestion(
     interviewId: string,
@@ -118,6 +205,7 @@ export class InterviewService {
     session: InterviewSession;
     nextQuestion: QuestionRecord | null;
   }> {
+    const t0 = performance.now();
     const session = dbService.getInterview(interviewId);
     if (!session) {
       throw new Error(`Interview session ${interviewId} not found`);
@@ -131,42 +219,77 @@ export class InterviewService {
       session.questions.length >= session.config.totalQuestions &&
       lastEvaluation?.next_action !== 'follow_up'
     ) {
+      this.cleanupPrefetch(interviewId);
       return this.endInterview(interviewId);
     }
 
-    let newQuestionText = '';
-    let isFollowUp = false;
+    let newQuestion: QuestionRecord | null = null;
 
     if (lastEvaluation?.next_action === 'follow_up') {
-      isFollowUp = true;
-      newQuestionText = await llmService.generateFollowUp(
+      const followUpText = await llmService.generateFollowUp(
         session.config,
         lastQuestion.questionText,
         lastQuestion.answerTranscript || ''
       );
+
+      const questionNumber = session.questions.length + 1;
+      newQuestion = {
+        id: `q_${questionNumber}_${Date.now()}`,
+        interviewId: session.id,
+        questionNumber,
+        questionText: followUpText,
+        isFollowUp: true,
+        parentQuestionId: lastQuestion.id,
+        timestamp: new Date().toISOString(),
+      };
+
+      ttsService.synthesizeSpeech(followUpText, voiceName).then((ttsResult) => {
+        if (ttsResult.audioBase64) {
+          newQuestion!.ttsAudioBase64 = ttsResult.audioBase64;
+          dbService.saveInterview(session);
+        }
+      }).catch(() => {});
     } else {
-      const nextNum = session.questions.filter((q) => !q.isFollowUp).length + 1;
-      newQuestionText = await llmService.generateQuestion(
-        session.config,
-        nextNum,
-        session.questions
-      );
+      // 1. Check if prefetched question is already ready
+      if (this.prefetchedQuestions.has(interviewId)) {
+        newQuestion = this.prefetchedQuestions.get(interviewId)!;
+        this.prefetchedQuestions.delete(interviewId);
+        console.log(`[PERF Server] Using INSTANT prefetched question for ${interviewId}`);
+      } else if (this.prefetchPromises.has(interviewId)) {
+        // 2. Wait for ongoing prefetch promise
+        console.log(`[PERF Server] Awaiting running prefetch promise for ${interviewId}`);
+        newQuestion = await this.prefetchPromises.get(interviewId)!;
+        this.prefetchPromises.delete(interviewId);
+      }
+
+      // 3. Fallback: generate now if prefetch was unavailable
+      if (!newQuestion) {
+        const nextNum = session.questions.filter((q) => !q.isFollowUp).length + 1;
+        const { questionText: newQuestionText, metadata } = await llmService.generateQuestion(
+          session.config,
+          nextNum,
+          session.questions
+        );
+
+        const questionNumber = session.questions.length + 1;
+        newQuestion = {
+          id: `q_${questionNumber}_${Date.now()}`,
+          interviewId: session.id,
+          questionNumber,
+          questionText: newQuestionText,
+          metadata,
+          isFollowUp: false,
+          timestamp: new Date().toISOString(),
+        };
+
+        ttsService.synthesizeSpeech(newQuestionText, voiceName).then((ttsResult) => {
+          if (ttsResult.audioBase64) {
+            newQuestion!.ttsAudioBase64 = ttsResult.audioBase64;
+            dbService.saveInterview(session);
+          }
+        }).catch(() => {});
+      }
     }
-
-    // Generate TTS audio for new question
-    const ttsResult = await ttsService.synthesizeSpeech(newQuestionText, voiceName);
-
-    const questionNumber = session.questions.length + 1;
-    const newQuestion: QuestionRecord = {
-      id: `q_${questionNumber}_${Date.now()}`,
-      interviewId: session.id,
-      questionNumber,
-      questionText: newQuestionText,
-      isFollowUp,
-      parentQuestionId: isFollowUp ? lastQuestion.id : undefined,
-      timestamp: new Date().toISOString(),
-      ttsAudioBase64: ttsResult.audioBase64 || undefined,
-    };
 
     session.questions.push(newQuestion);
     session.currentQuestionIndex = session.questions.length - 1;
@@ -174,6 +297,12 @@ export class InterviewService {
 
     dbService.saveInterview(session);
 
+    // Trigger prefetch for the NEXT question!
+    if (session.questions.length < session.config.totalQuestions) {
+      this.triggerQuestionPrefetch(session, voiceName);
+    }
+
+    console.log(`[PERF Server] getNextQuestion delivered in ${(performance.now() - t0).toFixed(1)}ms`);
     return { session, nextQuestion: newQuestion };
   }
 
@@ -184,6 +313,7 @@ export class InterviewService {
     session: InterviewSession;
     nextQuestion: null;
   }> {
+    this.cleanupPrefetch(interviewId);
     const session = dbService.getInterview(interviewId);
     if (!session) {
       throw new Error(`Interview session ${interviewId} not found`);

@@ -2,10 +2,38 @@
  * AI Interview Coach - Express Route Handlers
  */
 import { Router, Request, Response } from 'express';
+import { createRequire } from 'module';
+const require = createRequire(import.meta.url);
 import { interviewService } from '../services/interview_service';
 import { ttsService } from '../services/tts_service';
+import { llmService } from '../services/llm_service';
 
 const router = Router();
+
+async function extractPdfText(buffer: Buffer): Promise<string> {
+  const pdfModule = require('pdf-parse');
+  const PDFParseClass =
+    pdfModule.PDFParse ||
+    (pdfModule.default && pdfModule.default.PDFParse) ||
+    (typeof pdfModule === 'function' && pdfModule.prototype?.getText ? pdfModule : null);
+
+  if (PDFParseClass) {
+    const parser = new PDFParseClass({ data: new Uint8Array(buffer) });
+    const result = await parser.getText();
+    if (typeof parser.destroy === 'function') {
+      await parser.destroy().catch(() => {});
+    }
+    return result?.text || '';
+  }
+
+  const parseFn = typeof pdfModule === 'function' ? pdfModule : pdfModule.default;
+  if (typeof parseFn === 'function') {
+    const pdfData = await parseFn(buffer);
+    return pdfData?.text || '';
+  }
+
+  throw new Error('pdf-parse instance not found');
+}
 
 /**
  * POST /api/interview/start
@@ -156,6 +184,80 @@ router.post('/tts', async (req: Request, res: Response): Promise<void> => {
   } catch (error: any) {
     console.error('Error synthesizing TTS:', error);
     res.status(500).json({ error: error.message || 'Failed to synthesize speech' });
+  }
+});
+
+/**
+ * POST /api/interview/parse-jd
+ * Extracts structured key skills and requirements from Job Description text
+ */
+router.post('/parse-jd', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { jobDescription, jdText } = req.body;
+    const textToProcess = jobDescription || jdText;
+    if (!textToProcess || !textToProcess.trim()) {
+      res.status(400).json({ error: 'Job description text is required' });
+      return;
+    }
+
+    const extracted = await llmService.parseJobDescription(textToProcess);
+    res.json({
+      success: true,
+      extracted,
+    });
+  } catch (error: any) {
+    console.error('Error parsing Job Description:', error);
+    res.status(500).json({ error: error.message || 'Failed to parse Job Description' });
+  }
+});
+
+/**
+ * POST /api/interview/parse-resume
+ * Accepts base64 PDF or raw text and extracts structured skills & experience
+ */
+router.post('/parse-resume', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { pdfBase64, resumeText } = req.body;
+    let textToProcess = resumeText || '';
+    let extracted: any = null;
+
+    if (pdfBase64) {
+      try {
+        const buffer = Buffer.from(pdfBase64, 'base64');
+        textToProcess = await extractPdfText(buffer);
+      } catch (pdfErr: any) {
+        console.warn('[PDF PARSE] Text extraction library error:', pdfErr?.message || pdfErr);
+      }
+
+      if (textToProcess && textToProcess.trim().length > 20) {
+        extracted = await llmService.parseResume(textToProcess);
+      } else {
+        console.log('[PDF PARSE] Falling back to direct Gemini multimodal PDF parser...');
+        extracted = await llmService.parseResumeFromPdfBase64(pdfBase64);
+        textToProcess = [
+          extracted.candidateName ? `Candidate: ${extracted.candidateName}` : '',
+          extracted.skills?.length ? `Skills: ${extracted.skills.join(', ')}` : '',
+          extracted.experience?.length ? `Experience: ${extracted.experience.join('; ')}` : '',
+          extracted.projects?.length ? `Projects: ${extracted.projects.map((p: any) => p.name).join(', ')}` : '',
+        ].filter(Boolean).join('\n');
+      }
+    } else if (textToProcess.trim()) {
+      extracted = await llmService.parseResume(textToProcess);
+    }
+
+    if (!extracted) {
+      res.status(400).json({ error: 'Could not extract resume information. Please paste text manually or re-upload.' });
+      return;
+    }
+
+    res.json({
+      success: true,
+      resumeText: textToProcess.slice(0, 3000), // snippet for context
+      extracted,
+    });
+  } catch (error: any) {
+    console.error('Error parsing resume:', error);
+    res.status(500).json({ error: error.message || 'Failed to parse resume' });
   }
 });
 

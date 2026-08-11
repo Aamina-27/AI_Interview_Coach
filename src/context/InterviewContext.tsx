@@ -1,14 +1,16 @@
 /**
- * AI Interview Coach - Central State Context
+ * AI Interview Coach - Central State Context with DB Persistence & Auth Integration
  */
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import {
+  AppView,
   AvatarState,
   InterviewConfig,
   InterviewSession,
   QuestionRecord,
   UserSettings,
 } from '../types';
+import { useAuth } from './AuthContext';
 import {
   startInterviewSession,
   transcribeAudioBlob,
@@ -16,10 +18,17 @@ import {
   fetchNextQuestion,
   endInterviewSession,
   fetchInterviewHistory,
+  requestTtsAudio,
 } from '../services/api';
+import {
+  saveInterviewToDb,
+  saveQuestionToDb,
+  saveResponseToDb,
+  updateInterviewCompletionInDb,
+  fetchUserInterviewsFromDb,
+  fetchUserSettingsFromDb,
+} from '../services/db_client';
 import { audioService } from '../services/audio';
-
-export type AppView = 'landing' | 'setup' | 'room' | 'feedback' | 'summary' | 'history' | 'settings';
 
 interface InterviewContextType {
   currentView: AppView;
@@ -74,9 +83,25 @@ const defaultSettings: UserSettings = {
 const InterviewContext = createContext<InterviewContextType | undefined>(undefined);
 
 export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user, isAuthenticated } = useAuth();
+
   const [currentView, setCurrentView] = useState<AppView>('landing');
-  const [session, setSession] = useState<InterviewSession | null>(null);
-  const [currentQuestion, setCurrentQuestion] = useState<QuestionRecord | null>(null);
+  const [session, setSession] = useState<InterviewSession | null>(() => {
+    try {
+      const savedSession = localStorage.getItem('interview_coach_active_session');
+      return savedSession ? JSON.parse(savedSession) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [currentQuestion, setCurrentQuestion] = useState<QuestionRecord | null>(() => {
+    try {
+      const savedQ = localStorage.getItem('interview_coach_active_question');
+      return savedQ ? JSON.parse(savedQ) : null;
+    } catch {
+      return null;
+    }
+  });
   const [avatarState, setAvatarState] = useState<AvatarState>('IDLE');
 
   // Recording State
@@ -112,6 +137,34 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const recordingTimerRef = useRef<number | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
 
+  // Persist Active Session to LocalStorage for recovery on refresh
+  useEffect(() => {
+    if (session) {
+      localStorage.setItem('interview_coach_active_session', JSON.stringify(session));
+    } else {
+      localStorage.removeItem('interview_coach_active_session');
+    }
+  }, [session]);
+
+  useEffect(() => {
+    if (currentQuestion) {
+      localStorage.setItem('interview_coach_active_question', JSON.stringify(currentQuestion));
+    } else {
+      localStorage.removeItem('interview_coach_active_question');
+    }
+  }, [currentQuestion]);
+
+  // Load User Settings from DB on login
+  useEffect(() => {
+    if (user) {
+      fetchUserSettingsFromDb(user.id).then((savedDbSettings) => {
+        if (savedDbSettings) {
+          setSettings((prev) => ({ ...prev, ...savedDbSettings }));
+        }
+      });
+    }
+  }, [user]);
+
   // Update Settings
   const updateSettings = (newSettings: Partial<UserSettings>) => {
     setSettings((prev) => {
@@ -123,6 +176,13 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const refreshHistory = async () => {
     try {
+      if (user) {
+        const userInterviews = await fetchUserInterviewsFromDb(user.id);
+        if (userInterviews.length > 0) {
+          setHistory(userInterviews);
+          return;
+        }
+      }
       const data = await fetchInterviewHistory();
       setHistory(data);
     } catch (e) {
@@ -132,7 +192,7 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   useEffect(() => {
     refreshHistory();
-  }, []);
+  }, [user]);
 
   // Clear timers on unmount
   useEffect(() => {
@@ -145,23 +205,34 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   /**
    * Helper to play audio (Question or Feedback) and manage AvatarState
    */
-  const playQuestionTTS = (question: QuestionRecord) => {
+  const playQuestionTTS = async (question: QuestionRecord) => {
     setAvatarState('SPEAKING');
     setIsPlayingTts(true);
 
     const onAudioEnd = () => {
       setIsPlayingTts(false);
       setAvatarState('IDLE');
-      // Step 5: After question TTS finishes, start 10s countdown delay before mic activates
       startMicCountdown(settings.micStartDelay);
     };
 
     if (question.ttsAudioBase64) {
       audioService.playBase64Audio(question.ttsAudioBase64, 24000, onAudioEnd);
-    } else {
-      // Fallback speech synthesis
-      audioService.speakTextFallback(question.questionText, settings.preferredVoice, onAudioEnd);
+      return;
     }
+
+    // Try fetching audio asynchronously if it wasn't pre-attached
+    try {
+      const audioBase64 = await requestTtsAudio(question.questionText, settings.preferredVoice);
+      if (audioBase64) {
+        question.ttsAudioBase64 = audioBase64;
+        audioService.playBase64Audio(audioBase64, 24000, onAudioEnd);
+        return;
+      }
+    } catch {
+      // ignore
+    }
+
+    audioService.speakTextFallback(question.questionText, settings.preferredVoice, onAudioEnd);
   };
 
   const playCurrentQuestionAudio = () => {
@@ -170,7 +241,7 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     playQuestionTTS(currentQuestion);
   };
 
-  const playFeedbackAudio = () => {
+  const playFeedbackAudio = async () => {
     if (!currentQuestion?.evaluation?.feedback) return;
     stopAudioPlayback();
     setAvatarState('SPEAKING');
@@ -183,9 +254,21 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     if (currentQuestion.feedbackTtsAudioBase64) {
       audioService.playBase64Audio(currentQuestion.feedbackTtsAudioBase64, 24000, onAudioEnd);
-    } else {
-      audioService.speakTextFallback(currentQuestion.evaluation.feedback, settings.preferredVoice, onAudioEnd);
+      return;
     }
+
+    try {
+      const audioBase64 = await requestTtsAudio(currentQuestion.evaluation.feedback, settings.preferredVoice);
+      if (audioBase64) {
+        currentQuestion.feedbackTtsAudioBase64 = audioBase64;
+        audioService.playBase64Audio(audioBase64, 24000, onAudioEnd);
+        return;
+      }
+    } catch {
+      // ignore
+    }
+
+    audioService.speakTextFallback(currentQuestion.evaluation.feedback, settings.preferredVoice, onAudioEnd);
   };
 
   const stopAudioPlayback = () => {
@@ -196,9 +279,6 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   };
 
-  /**
-   * Starts a countdown (e.g. 10s) before automatically enabling microphone recording
-   */
   const startMicCountdown = (seconds: number) => {
     if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
     setCountdownSeconds(seconds);
@@ -215,9 +295,6 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }, 1000);
   };
 
-  /**
-   * Automatically starts audio recording via browser MediaRecorder API
-   */
   const startRecordingAuto = async () => {
     setAudioError(null);
     audioChunksRef.current = [];
@@ -240,7 +317,7 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       };
 
-      mediaRecorder.start(250); // Record chunks every 250ms
+      mediaRecorder.start(250);
       setIsRecording(true);
       setRecordingSeconds(0);
       setAvatarState('LISTENING');
@@ -262,9 +339,6 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     startRecordingAuto();
   };
 
-  /**
-   * Stops recording and sends recorded audio blob to backend STT service
-   */
   const finishAnswerManual = async () => {
     if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
     setCountdownSeconds(null);
@@ -279,19 +353,16 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const recorder = mediaRecorderRef.current;
 
       recorder.onstop = async () => {
-        // Stop stream tracks
         recorder.stream.getTracks().forEach((track) => track.stop());
 
         const mimeType = recorder.mimeType || 'audio/webm';
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
 
         try {
-          // Call STT API
           const text = await transcribeAudioBlob(audioBlob);
           setTranscribedText(text);
 
           if (settings.autoSubmitAudio && text) {
-            // Auto-submit or present to user
             await submitAnswerForEvaluation(text);
           } else {
             setIsTranscribing(false);
@@ -308,26 +379,39 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   };
 
-  /**
-   * Starts a brand new interview from setup config
-   */
   const startNewInterview = async (config: InterviewConfig) => {
+    const clientT0 = performance.now();
     setIsLoading(true);
     setLoadingMessage('Setting up your AI interviewer...');
     setAudioError(null);
     setTranscribedText('');
 
     try {
+      console.log('[PERF Client] Requesting new interview start...');
       const { session: newSession, question } = await startInterviewSession(
         config,
         settings.preferredVoice
       );
+
+      // Non-blocking background database persistence
+      if (user) {
+        newSession.userId = user.id;
+        saveInterviewToDb(newSession, user.id).catch((err) =>
+          console.warn('[PERF DB] Supabase save interview background error:', err)
+        );
+        saveQuestionToDb(question).catch((err) =>
+          console.warn('[PERF DB] Supabase save question background error:', err)
+        );
+      }
+
       setSession(newSession);
       setCurrentQuestion(question);
       setCurrentView('room');
       setIsLoading(false);
 
-      // Play Question #1 automatically via TTS
+      const elapsed = (performance.now() - clientT0).toFixed(1);
+      console.log(`[PERF Client] Start Interview -> First Question Visible in ${elapsed} ms`);
+
       playQuestionTTS(question);
     } catch (err: any) {
       console.error('Error starting new interview:', err);
@@ -336,10 +420,8 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   };
 
-  /**
-   * Submits candidate transcript to backend LLM evaluation
-   */
   const submitAnswerForEvaluation = async (overrideTranscript?: string) => {
+    const clientT0 = performance.now();
     const textToSubmit = overrideTranscript !== undefined ? overrideTranscript : transcribedText;
     if (!session || !currentQuestion) return;
 
@@ -355,47 +437,44 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         settings.preferredVoice
       );
 
+      // Non-blocking background database persistence
+      if (user) {
+        updatedQ.answerTranscript = textToSubmit;
+        saveResponseToDb(updatedQ.id, user.id, updatedQ).catch((err) =>
+          console.warn('[PERF DB] Supabase save response background error:', err)
+        );
+      }
+
       setSession(updatedSession);
       setCurrentQuestion(updatedQ);
       setIsLoading(false);
       setIsTranscribing(false);
       setCurrentView('feedback');
 
-      // Automatically speak feedback TTS
-      if (updatedQ.evaluation?.feedback) {
-        setAvatarState('SPEAKING');
-        setIsPlayingTts(true);
-        const onFeedbackEnd = () => {
-          setIsPlayingTts(false);
-          setAvatarState('IDLE');
-        };
+      const elapsed = (performance.now() - clientT0).toFixed(1);
+      console.log(`[PERF Client] Answer Submitted -> Feedback Visible in ${elapsed} ms`);
 
-        if (updatedQ.feedbackTtsAudioBase64) {
-          audioService.playBase64Audio(updatedQ.feedbackTtsAudioBase64, 24000, onFeedbackEnd);
-        } else {
-          audioService.speakTextFallback(updatedQ.evaluation.feedback, settings.preferredVoice, onFeedbackEnd);
-        }
+      if (updatedQ.evaluation?.feedback) {
+        playFeedbackAudio();
       } else {
         setAvatarState('IDLE');
       }
     } catch (err: any) {
       console.error('Error evaluating answer:', err);
-      setAudioError(err.message || 'Error evaluating your answer. Please retry.');
+      setAudioError(err.message || 'Error evaluating your answer.');
       setIsLoading(false);
       setIsTranscribing(false);
       setAvatarState('IDLE');
     }
   };
 
-  /**
-   * Advances to next question or follow-up question, or ends interview if complete
-   */
   const proceedToNextQuestion = async () => {
     if (!session) return;
+    const clientT0 = performance.now();
     stopAudioPlayback();
 
     setIsLoading(true);
-    setLoadingMessage('Generating next technical question...');
+    setLoadingMessage('Preparing next technical question...');
     setAvatarState('THINKING');
     setTranscribedText('');
 
@@ -405,19 +484,35 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         settings.preferredVoice
       );
 
+      // Non-blocking background database persistence
+      if (user && nextQuestion) {
+        saveQuestionToDb(nextQuestion).catch((err) =>
+          console.warn('[PERF DB] Supabase save question background error:', err)
+        );
+      }
+
       setSession(updatedSession);
 
       if (isCompleted || !nextQuestion) {
+        if (user) {
+          const overall = updatedSession.summary?.overallScore || updatedSession.totalScore || 85;
+          updateInterviewCompletionInDb(session.id, user.id, overall).catch((err) =>
+            console.warn('[PERF DB] Supabase update interview completion background error:', err)
+          );
+        }
+
         setIsLoading(false);
         setAvatarState('IDLE');
         setCurrentView('summary');
-        await refreshHistory();
+        refreshHistory().catch(() => {});
       } else {
         setCurrentQuestion(nextQuestion);
         setCurrentView('room');
         setIsLoading(false);
 
-        // Play TTS audio for next question
+        const elapsed = (performance.now() - clientT0).toFixed(1);
+        console.log(`[PERF Client] Next Question Visible in ${elapsed} ms`);
+
         playQuestionTTS(nextQuestion);
       }
     } catch (err: any) {
@@ -428,9 +523,6 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   };
 
-  /**
-   * Exits current interview session
-   */
   const exitInterview = async () => {
     stopAudioPlayback();
     if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
@@ -439,6 +531,9 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (session && session.status !== 'COMPLETED') {
       try {
         await endInterviewSession(session.id);
+        if (user) {
+          await updateInterviewCompletionInDb(session.id, user.id, session.totalScore || 70);
+        }
         await refreshHistory();
       } catch (e) {
         // ignore
@@ -448,6 +543,8 @@ export const InterviewProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setSession(null);
     setCurrentQuestion(null);
     setAvatarState('IDLE');
+    localStorage.removeItem('interview_coach_active_session');
+    localStorage.removeItem('interview_coach_active_question');
     setCurrentView('landing');
   };
 

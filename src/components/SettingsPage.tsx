@@ -3,7 +3,9 @@
  */
 import React, { useState } from 'react';
 import { useInterview } from '../context/InterviewContext';
-import { Settings, Volume2, Mic, Sliders, Check, ShieldCheck } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { saveUserSettingsToDb } from '../services/db_client';
+import { Settings, Volume2, Mic, Sliders, Check, ShieldCheck, Save } from 'lucide-react';
 
 const availableVoices = [
   { id: 'Kore', name: 'Kore (Female - Clear & Professional)', desc: 'Standard articulate technical voice' },
@@ -15,8 +17,19 @@ const availableVoices = [
 
 export const SettingsPage: React.FC = () => {
   const { settings, updateSettings } = useInterview();
+  const { user } = useAuth();
   const [micTestActive, setMicTestActive] = useState(false);
   const [micTestMessage, setMicTestMessage] = useState('');
+  const [savedNotification, setSavedNotification] = useState(false);
+
+  const handleUpdate = (partial: any) => {
+    updateSettings(partial);
+    if (user) {
+      saveUserSettingsToDb(user.id, { ...settings, ...partial });
+    }
+    setSavedNotification(true);
+    setTimeout(() => setSavedNotification(false), 2000);
+  };
 
   const testMicrophoneAccess = async () => {
     setMicTestActive(true);
@@ -38,15 +51,24 @@ export const SettingsPage: React.FC = () => {
     <div className="bg-[#FBFBFA] text-[#2D2D2D] min-h-screen py-10 px-4 sm:px-6 lg:px-8">
       <div className="max-w-4xl mx-auto space-y-8">
         {/* Header */}
-        <div className="border-b border-[#E5E5E0] pb-6">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#F0F2EF] border border-[#DDE2DB] text-[#4A5D4E] text-xs font-bold mb-2">
-            <Settings className="w-3.5 h-3.5" />
-            Application Preferences
+        <div className="border-b border-[#E5E5E0] pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#F0F2EF] border border-[#DDE2DB] text-[#4A5D4E] text-xs font-bold mb-2">
+              <Settings className="w-3.5 h-3.5" />
+              Application Preferences
+            </div>
+            <h1 className="text-3xl font-extrabold text-[#1A1A1A] tracking-tight">Audio & AI Settings</h1>
+            <p className="text-[#71716A] text-sm mt-1">
+              Configure text-to-speech voice, microphone timers, and AI interviewer evaluation strictness.
+            </p>
           </div>
-          <h1 className="text-3xl font-extrabold text-[#1A1A1A] tracking-tight">Audio & AI Settings</h1>
-          <p className="text-[#71716A] text-sm mt-1">
-            Configure text-to-speech voice, microphone timers, and AI interviewer evaluation strictness.
-          </p>
+
+          {savedNotification && (
+            <div className="px-3.5 py-1.5 rounded-xl bg-[#4A5D4E]/10 border border-[#4A5D4E]/20 text-[#4A5D4E] text-xs font-bold flex items-center gap-2">
+              <Check className="w-4 h-4 text-[#4A5D4E]" />
+              <span>Settings Saved</span>
+            </div>
+          )}
         </div>
 
         <div className="bg-white border border-[#E5E5E0] rounded-2xl p-6 sm:p-8 space-y-8 shadow-sm">
@@ -64,7 +86,7 @@ export const SettingsPage: React.FC = () => {
                   <button
                     type="button"
                     key={v.id}
-                    onClick={() => updateSettings({ preferredVoice: v.id })}
+                    onClick={() => handleUpdate({ preferredVoice: v.id })}
                     className={`p-4 rounded-xl text-left border transition-all ${
                       isSelected
                         ? 'bg-[#F0F2EF] border-[#4A5D4E] text-[#1A1A1A] shadow-sm'
@@ -99,7 +121,7 @@ export const SettingsPage: React.FC = () => {
                   <button
                     type="button"
                     key={sec}
-                    onClick={() => updateSettings({ micStartDelay: sec })}
+                    onClick={() => handleUpdate({ micStartDelay: sec })}
                     className={`p-3 rounded-xl border font-bold text-xs transition-all ${
                       isSelected
                         ? 'bg-[#4A5D4E] border-[#3C4C3F] text-white shadow-sm'
@@ -131,7 +153,7 @@ export const SettingsPage: React.FC = () => {
                   <button
                     type="button"
                     key={st.id}
-                    onClick={() => updateSettings({ aiStrictness: st.id as any })}
+                    onClick={() => handleUpdate({ aiStrictness: st.id as any })}
                     className={`p-3.5 rounded-xl border text-left transition-all ${
                       isSelected
                         ? 'bg-[#F0F2EF] border-[#4A5D4E] text-[#1A1A1A] shadow-sm'
